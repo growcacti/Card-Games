@@ -1,18 +1,26 @@
-"""Four offline card games sharing a reusable card model and artwork cache."""
-from dataclasses import dataclass
+"""Eleven offline card games sharing a reusable card model and artwork cache."""
+from dataclasses import dataclass, field
 from pathlib import Path
-from itertools import combinations
+from itertools import combinations, count
 import random
 import argparse
+import textwrap
+from extra_games import EXTRA_RULES, ExtraView
+from card_effects import CardEffects, DragController
+from game_feedback import CardSounds, GameFeedback
+from settings_menu import Preferences, SettingsMenu
 from collections import Counter
 
 SUITS = ('clubs', 'spades', 'hearts', 'diamonds')
 NAMES = {1: 'ace', 11: 'jack', 12: 'queen', 13: 'king'}
 
+_card_ids = count()
+
 @dataclass(frozen=True)
 class Card:
     rank: int
     suit: str
+    uid: int = field(default_factory=lambda: next(_card_ids), compare=False, repr=False)
 
     def __str__(self):
         return f'{NAMES.get(self.rank, str(self.rank))}_of_{self.suit}'
@@ -111,13 +119,15 @@ RULES['Poker Squares'] = [
     'full house 25; flush 20; straight 15; three of a kind 10;',
     'two pairs 5; pair 2; high card 0. Ace can be high or low in straights.']
 
+RULES.update(EXTRA_RULES)
+
 class App:
-    def __init__(self, assets=None):
+    def __init__(self, assets=None, settings_path=None):
         import pygame
         self.pg = pygame
         pygame.init()
         self.screen = pygame.display.set_mode((1100, 800), pygame.RESIZABLE)
-        pygame.display.set_caption('Card Collection')
+        pygame.display.set_caption('JH Card Collection')
         self.canvas = pygame.Surface((1100, 800))
         self.font = pygame.font.Font(None, 26)
         self.big = pygame.font.Font(None, 42)
@@ -126,12 +136,22 @@ class App:
         self.assets = Path(assets) if assets else Path(__file__).resolve().parent / 'cards'
         self.images = {}
         self.game = None
+        self.extra = None
         self.help = False
         self.buttons, self.hits = [], []
         self.running = True
+        self.settings = Preferences(settings_path)
+        self.settings_open = False
+        self.settings_started = None
+        self.effects = CardEffects(self)
+        self.effects.enabled = self.settings['effects_enabled']
+        self.drag = DragController(self)
+        self.sound = CardSounds(self, settings_path=settings_path)
+        self.feedback = GameFeedback(self)
+        self.settings_panel = SettingsMenu(self)
 
-    def text(self, message, x, y, big=False, color=(240, 243, 232)):
-        self.canvas.blit((self.big if big else self.font).render(str(message), True, color), (x, y))
+    def text(self, message, x, y, big=False, color=(240, 243, 232), small=False):
+        self.canvas.blit((self.big if big else self.small if small else self.font).render(str(message), True, color), (x, y))
 
     def button(self, label, x, y, action, width=145):
         rect = self.pg.Rect(x, y, width, 40)
@@ -139,7 +159,7 @@ class App:
         self.text(label, x+12, y+9)
         self.buttons.append((rect, action))
 
-    def card(self, card, x, y, index=None, hidden=False, selected=False, height=120):
+    def card(self, card, x, y, index=None, hidden=False, selected=False, height=120, width=84):
         key = 'cardback1' if hidden else str(card)
         if key not in self.images:
             try:
@@ -153,19 +173,25 @@ class App:
                     img.blit(self.font.render(NAMES.get(card.rank, str(card.rank)).upper(), True, ink), (5, 12))
                     img.blit(self.small.render(card.suit, True, ink), (5, 62))
                 self.images[key] = img
-        rect = self.pg.Rect(x, y, 84, height)
-        self.canvas.blit(self.pg.transform.smoothscale(self.images[key], (84, height)), rect)
-        if selected:
-            self.pg.draw.rect(self.canvas, (255, 210, 80), rect.inflate(6, 6), 4, border_radius=5)
+        rect = self.pg.Rect(x, y, width, height)
+        self.effects.record(card, rect, key, index, selected, hidden)
         if index is not None:
             self.hits.append((rect, index))
 
     def start(self, name):
+        self.settings_open = False
+        self.settings_panel.active = None
+        self.drag.reset()
+        self.effects.reset()
+        self.feedback.reset()
+        self.round_won = False
         self.game, self.help, self.done = name, False, False
         self.deck = Deck()
         self.selected, self.history = [], []
         self.message = ''
         self.score = self.streak = self.best = self.attempts = 0
+        self.extra = ExtraView(self, name, Card, Deck) if name in EXTRA_RULES else None
+        if self.extra: return
         if name == 'Eleven Out':
             self.board = [self.deck.pop_card() for _ in range(9)]
             self.check_eleven()
@@ -272,6 +298,7 @@ class App:
         elif p == d: result = 'Push: a tie.'
         else: result = 'You win!' if p > d else 'Dealer wins.'
         self.message, self.done = result, True
+        self.round_won = p <= 21 and (d > 21 or (pn and not dn) or (pn == dn and p > d))
 
     def hit(self):
         if not self.done:
@@ -305,6 +332,12 @@ class App:
             self.message += ' Deck complete!'
 
     def select(self, i):
+        if i == ('poker_next',):
+            self.message = 'Drag this card to an empty square, or click an empty square.'
+            return
+        if isinstance(i, tuple) and i[0] == 'extra':
+            if self.extra: self.extra.click(i[1])
+            return
         if self.done: return
         if self.game == 'Pyramid 13':
             if not self.exposed(i): return
@@ -336,24 +369,95 @@ class App:
                         self.done, self.message = True, f'All pairs found in {self.attempts} attempts!'
                 else: self.hide_at = self.pg.time.get_ticks() + 1000
 
-    def draw(self):
+    def open_menu(self):
+        self.drag.reset()
+        self.effects.reset()
+        self.game = None
+        self.extra = None
+        self.feedback.reset()
+
+    def toggle_effects(self):
+        self.effects.toggle()
+        self.settings.set('effects_enabled',self.effects.enabled)
+        self.settings.save()
+
+    def open_settings(self):
+        self.drag.cancel()
+        self.settings_open=True
+        self.settings_started=self.pg.time.get_ticks()
+        self.settings_panel.active=None
+        self.settings_panel.message=''
+        self.sound.stop()
+        self.effects.quiet_once=True
+
+    def close_settings(self):
+        now=self.pg.time.get_ticks()
+        if self.settings_started is not None and self.game=='Memory' and len(self.revealed)==2:
+            self.hide_at+=now-self.settings_started
+        self.settings_open=False
+        self.settings_started=None
+        self.settings_panel.active=None
+        self.settings_panel.save()
+        self.sound.apply_volume()
+        self.effects.quiet_once=True
+        if self.extra:self.extra.last_ai=now
+
+    def toggle_help(self):
+        self.drag.cancel()
+        self.help = not self.help
+        self.effects.flights.clear()
+        self.effects.departures.clear()
+        self.effects.quiet_once = True
+
+    def draw(self, now=None):
+        self.effects.begin()
+        if self.settings_open:self.settings_panel.draw()
+        else:self.draw_board()
+        self.effects.render(now)
+        self.feedback.render(self.effects.scene, self.effects.now)
+
+    def draw_board(self):
         self.canvas.fill((16, 78, 65))
         self.buttons, self.hits = [], []
-        self.text('CARD COLLECTION', 35, 25, True)
+        self.text('JH  /  CARD COLLECTION', 35, 25, True)
+        self.button('FX: On' if self.effects.enabled else 'FX: Off', 480, 25, self.toggle_effects, 105)
+        self.button(self.sound.label, 865, 80, self.sound.toggle, 170)
+        self.button('Settings', 680, 80, self.open_settings, 165)
         if not self.game:
             self.text('Choose a game', 70, 115, True)
+            descriptions = {
+                'Eleven Out': 'Pairs to eleven / J-Q-K trios',
+                'Pyramid 13': 'Uncover cards and pair to thirteen',
+                'Poker Squares': 'Build ten poker hands in a 5 x 5 grid',
+                'Blackjack': 'Practice against the dealer',
+                'Memory': 'Find twelve matching pairs',
+                'Higher or Lower': 'Predict the next card rank',
+                'Klondike': 'Classic draw-one solitaire',
+                'FreeCell': 'Four free cells / all cards face up',
+                'Spider (1 suit)': 'Beginner Spider / eight complete runs',
+                'Hearts': 'Passing / moon shots / three opponents',
+                'Spades': 'Partnership bids / nil / bags'}
             for n, name in enumerate(RULES):
-                self.button(name, 70, 175+n*85, lambda name=name: self.start(name), 260)
-                self.text(RULES[name][0], 355, 185+n*85)
-            self.text('Your card artwork included. Fully offline. Resize the window to fit.', 70, 715)
+                x, y = 55+(n%2)*525, 170+(n//2)*86
+                self.button(name, x, y, lambda name=name: self.start(name), 465)
+                self.text(descriptions[name], x+8, y+46, small=True)
+            self.text('Eleven games | Your card artwork | Offline play | Mouse controls', 70, 730)
             return
         self.text(self.game, 35, 85, True)
-        self.button('Menu', 600, 25, lambda: setattr(self, 'game', None), 110)
-        self.button('New deal', 725, 25, lambda: self.start(self.game))
-        self.button('Rules', 885, 25, lambda: setattr(self, 'help', not self.help))
+        self.button('Menu', 600, 25, self.open_menu, 110)
+        self.button('New match' if self.game in ('Hearts','Spades') else 'New deal', 725, 25, lambda: self.start(self.game))
+        self.button('Rules', 885, 25, self.toggle_help)
         if self.help:
-            for n, line in enumerate(RULES[self.game]): self.text(line, 40, 175+n*50)
-            self.text('Click Rules to return. Esc returns to the menu. N starts a new deal.', 40, 650)
+            y = 160
+            for rule in RULES[self.game]:
+                for line in textwrap.wrap(rule, width=100):
+                    self.text(line, 40, y, small=True)
+                    y += 27
+                y += 12
+            self.text('Click Rules to return. Esc: menu. N: new deal/match. Drag to move. Right-click: cancel. FX toggles effects.', 40, 740, small=True)
+            return
+        if self.extra:
+            self.extra.draw()
             return
         if self.game == 'Pyramid 13':
             for row in range(7):
@@ -385,7 +489,7 @@ class App:
             for c in range(5): self.text(str(poker_score(lines[5+c])[1]), 140+c*110, 695)
             if self.current:
                 self.text('Next card', 810, 225)
-                self.card(self.current, 825, 270)
+                self.card(self.current, 825, 270, ('poker_next',))
             self.button('Undo', 800, 450, self.extra_undo)
             self.text('Rows + columns', 785, 520)
         elif self.game == 'Eleven Out':
@@ -424,7 +528,10 @@ class App:
 
     def run(self):
         while self.running:
-            if self.game == 'Memory' and len(self.revealed) == 2 and self.pg.time.get_ticks() >= self.hide_at:
+            if self.extra and self.game in EXTRA_RULES and not self.help and not self.settings_open:
+                if not self.effects.busy and not self.drag.engaged:
+                    self.extra.tick()
+            if not self.settings_open and self.game == 'Memory' and len(self.revealed) == 2 and self.pg.time.get_ticks() >= self.hide_at:
                 self.revealed = []
             self.draw()
             size = self.screen.get_size()
@@ -435,23 +542,52 @@ class App:
             self.screen.blit(self.pg.transform.smoothscale(self.canvas, (w, h)), (ox, oy))
             self.pg.display.flip()
             for event in self.pg.event.get():
-                if event.type == self.pg.QUIT: self.running = False
-                elif event.type == self.pg.KEYDOWN:
-                    if event.key == self.pg.K_ESCAPE: self.game = None
-                    elif event.key == self.pg.K_n and self.game: self.start(self.game)
-                elif event.type == self.pg.MOUSEBUTTONDOWN and event.button == 1:
-                    pos = ((event.pos[0]-ox)/scale, (event.pos[1]-oy)/scale)
-                    for rect, action in self.buttons:
-                        if rect.collidepoint(pos):
-                            action()
-                            break
-                    else:
-                        for rect, index in reversed(self.hits):
-                            if rect.collidepoint(pos):
-                                self.select(index)
-                                break
+                self.handle_event(event)
             self.clock.tick(60)
         self.pg.quit()
+
+    def canvas_pos(self, pos):
+        size=self.screen.get_size()
+        scale=min(size[0]/1100,size[1]/800)
+        ox,oy=(size[0]-int(1100*scale))//2,(size[1]-int(800*scale))//2
+        return ((pos[0]-ox)/scale,(pos[1]-oy)/scale)
+
+    def handle_event(self,event):
+        pg=self.pg
+        if self.settings_open and event.type!=pg.QUIT:
+            self.settings_panel.handle(event)
+            self.draw()
+            return
+        if event.type==pg.QUIT:
+            if self.settings_open:self.settings_panel.save()
+            self.running=False
+        elif event.type==pg.KEYDOWN:
+            if event.key==pg.K_ESCAPE:
+                if self.drag.engaged: self.drag.cancel()
+                else: self.open_menu()
+            elif event.key==pg.K_s:self.open_settings()
+            elif event.key==pg.K_n and self.game: self.start(self.game)
+        elif event.type==getattr(pg,'WINDOWFOCUSLOST',-1):
+            self.drag.cancel()
+        elif event.type==pg.MOUSEBUTTONDOWN and event.button==3:
+            self.drag.cancel()
+            if self.extra: self.extra.clear()
+        elif event.type==pg.MOUSEBUTTONDOWN and event.button==1:
+            pos=self.canvas_pos(event.pos)
+            # Menus, rules and the effects switch are always reachable.
+            for rect,action in self.buttons:
+                if rect.collidepoint(pos):
+                    if self.drag.engaged: self.drag.cancel()
+                    if not self.effects.busy or rect.top in (25,80): action()
+                    self.draw()
+                    break
+            else:
+                self.drag.down(pos)
+        elif event.type==pg.MOUSEMOTION:
+            self.drag.motion(self.canvas_pos(event.pos))
+        elif event.type==pg.MOUSEBUTTONUP and event.button==1:
+            self.drag.up(self.canvas_pos(event.pos))
+            self.draw()
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
