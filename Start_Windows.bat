@@ -1,11 +1,11 @@
 @echo off
 cd /d "%~dp0"
 if exist .venv\Scripts\python.exe (
-    .venv\Scripts\python.exe card_games.py
+    .venv\Scripts\python.exe start_game.py %*
 ) else (
-    py card_games.py
+    py start_game.py %*
 )
 if errorlevel 1 (
-    echo See README.md for Python and Pygame setup.
+    echo See the error window or last_error.txt, and README.md for setup.
     pause
 )

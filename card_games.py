@@ -1,20 +1,36 @@
-"""Eleven offline card games sharing a reusable card model and artwork cache."""
+"""Twenty-eight offline card games sharing a reusable card model and artwork cache."""
+# Route direct launches through the error-reporting entry point before importing game modules.
+if __name__ == '__main__':
+    from start_game import main
+    raise SystemExit(main())
+
 from dataclasses import dataclass, field
 from pathlib import Path
 from itertools import combinations, count
 import random
-import argparse
 import textwrap
+from native_diagnostics import mark as startup_mark
+from game_saves import GameSaves
+from window_settings import WindowSettings
+from collection_view import COLLECTION_RULES, DESCRIPTIONS, CollectionView
 from extra_games import EXTRA_RULES, ExtraView
 from card_effects import CardEffects, DragController
 from game_feedback import CardSounds, GameFeedback
 from settings_menu import Preferences, SettingsMenu
+from appearance import Appearance, mix
+from card_layout import CardLayout
 from collections import Counter
 
 SUITS = ('clubs', 'spades', 'hearts', 'diamonds')
 NAMES = {1: 'ace', 11: 'jack', 12: 'queen', 13: 'king'}
 
 _card_ids = count()
+
+def reserve_card_ids(highest):
+    global _card_ids
+    unused=next(_card_ids)
+    _card_ids=count(max(unused,highest+1))
+
 
 @dataclass(frozen=True)
 class Card:
@@ -120,13 +136,19 @@ RULES['Poker Squares'] = [
     'two pairs 5; pair 2; high card 0. Ace can be high or low in straights.']
 
 RULES.update(EXTRA_RULES)
+RULES.update(COLLECTION_RULES)
 
 class App:
-    def __init__(self, assets=None, settings_path=None):
+    def __init__(self, assets=None, settings_path=None, save_path=None):
         import pygame
         self.pg = pygame
+        startup_mark("Initialising Pygame")
         pygame.init()
-        self.screen = pygame.display.set_mode((1100, 800), pygame.RESIZABLE)
+        startup_mark("Pygame "+pygame.version.ver+" / SDL "+str(pygame.get_sdl_version()))
+        self.settings = Preferences(settings_path)
+        startup_mark("Creating display and restoring window bounds")
+        self.window = WindowSettings(self)
+        startup_mark("Display ready: "+pygame.display.get_driver())
         pygame.display.set_caption('JH Card Collection')
         self.canvas = pygame.Surface((1100, 800))
         self.font = pygame.font.Font(None, 26)
@@ -137,30 +159,54 @@ class App:
         self.images = {}
         self.game = None
         self.extra = None
+        self.collection = None
+        self.menu_page = 0
         self.help = False
         self.buttons, self.hits = [], []
         self.running = True
-        self.settings = Preferences(settings_path)
         self.settings_open = False
         self.settings_started = None
+        startup_mark("Loading fonts and appearance")
+        self.appearance = Appearance(self)
         self.effects = CardEffects(self)
         self.effects.enabled = self.settings['effects_enabled']
         self.drag = DragController(self)
+        startup_mark("Initialising card audio")
         self.sound = CardSounds(self, settings_path=settings_path)
         self.feedback = GameFeedback(self)
+        self.layout = CardLayout(self)
         self.settings_panel = SettingsMenu(self)
+        startup_mark("Reading saved games")
+        self.saves = GameSaves(self,save_path)
+        startup_mark("Application ready")
 
-    def text(self, message, x, y, big=False, color=(240, 243, 232), small=False):
-        self.canvas.blit((self.big if big else self.small if small else self.font).render(str(message), True, color), (x, y))
+    def color(self,role):return self.appearance.color(role)
 
-    def button(self, label, x, y, action, width=145):
-        rect = self.pg.Rect(x, y, width, 40)
-        self.pg.draw.rect(self.canvas, (40, 67, 78), rect, border_radius=8)
-        self.text(label, x+12, y+9)
-        self.buttons.append((rect, action))
+    def text(self, message, x, y, big=False, color=None, small=False, max_width=None):
+        if color is None or color==(240,243,232):color=self.color('foreground')
+        if color in ((255,217,108),(255,220,110),(255,220,120)):color=self.color('accent')
+        width=max_width if max_width is not None else max(30,1075-x)
+        if 80<=y<=120 and x<680:width=min(width,665-x)
+        height=36 if big and 80<=y<=120 else 48 if big else 26 if small else 34
+        font=self.appearance.fit(str(message),width,height,big,small)
+        self.canvas.blit(font.render(str(message),True,color),(x,y))
 
-    def card(self, card, x, y, index=None, hidden=False, selected=False, height=120, width=84):
-        key = 'cardback1' if hidden else str(card)
+    def button(self, label, x, y, action, width=145, safe=False):
+        rect=self.pg.Rect(x,y,width,40)
+        fill=(39,54,67) if safe else self.color('button')
+        ink=(250,250,250) if safe else self.color('button_text')
+        hover=rect.collidepoint(self.canvas_pos(self.pg.mouse.get_pos()))
+        if hover:fill=mix(fill,ink,.10)
+        self.pg.draw.rect(self.canvas,(8,18,22),rect.move(0,3),border_radius=9)
+        self.pg.draw.rect(self.canvas,fill,rect,border_radius=9)
+        self.pg.draw.rect(self.canvas,mix(fill,ink,.22),rect,1,border_radius=9)
+        font=self.pg.font.Font(None,26) if safe else self.appearance.fit(str(label),width-24,30)
+        text=font.render(str(label),True,ink)
+        self.canvas.blit(text,(x+12,y+(40-text.get_height())//2))
+        self.buttons.append((rect,action))
+
+    def card(self, card, x, y, index=None, hidden=False, selected=False, height=120, width=84, clip=None):
+        key = self.settings['card_back'] if hidden else str(card)
         if key not in self.images:
             try:
                 img = self.pg.image.load(str(self.assets / (key+'.png'))).convert_alpha()
@@ -170,15 +216,28 @@ class App:
                 img.fill((50, 77, 130) if hidden else (250, 246, 233))
                 if not hidden:
                     ink = (170, 32, 44) if card.suit in ('hearts', 'diamonds') else (25, 30, 40)
-                    img.blit(self.font.render(NAMES.get(card.rank, str(card.rank)).upper(), True, ink), (5, 12))
-                    img.blit(self.small.render(card.suit, True, ink), (5, 62))
+                    img.blit(self.pg.font.Font(None,26).render(NAMES.get(card.rank, str(card.rank)).upper(), True, ink), (5, 12))
+                    img.blit(self.pg.font.Font(None,22).render(card.suit, True, ink), (5, 62))
                 self.images[key] = img
         rect = self.pg.Rect(x, y, width, height)
-        self.effects.record(card, rect, key, index, selected, hidden)
+        self.effects.record(card, rect, key, index, selected, hidden, clip)
         if index is not None:
-            self.hits.append((rect, index))
+            hit=rect.clip(clip) if clip is not None else rect
+            if hit.width and hit.height:self.hits.append((hit, index))
 
-    def start(self, name):
+    def choose_game(self,name):
+        if name in self.saves.games:
+            self.saves.resume(name)
+        else:self.start(name)
+
+    def start(self,name):
+        self.saves.checkpoint(force=True)
+        self._new_game(name)
+        self.saves.failed_game=None
+        self.saves.checkpoint(force=True)
+
+    def _new_game(self, name):
+        self.layout.reset()
         self.settings_open = False
         self.settings_panel.active = None
         self.drag.reset()
@@ -190,8 +249,9 @@ class App:
         self.selected, self.history = [], []
         self.message = ''
         self.score = self.streak = self.best = self.attempts = 0
+        self.collection = CollectionView(self,name,lambda:Deck().cards) if name in COLLECTION_RULES else None
         self.extra = ExtraView(self, name, Card, Deck) if name in EXTRA_RULES else None
-        if self.extra: return
+        if self.extra or self.collection: return
         if name == 'Eleven Out':
             self.board = [self.deck.pop_card() for _ in range(9)]
             self.check_eleven()
@@ -332,6 +392,9 @@ class App:
             self.message += ' Deck complete!'
 
     def select(self, i):
+        if isinstance(i,tuple) and i[0]=='collection':
+            if self.collection:self.collection.click(i[1])
+            return
         if i == ('poker_next',):
             self.message = 'Drag this card to an empty square, or click an empty square.'
             return
@@ -370,10 +433,12 @@ class App:
                 else: self.hide_at = self.pg.time.get_ticks() + 1000
 
     def open_menu(self):
+        if not self.saves.checkpoint(force=True):return
         self.drag.reset()
         self.effects.reset()
         self.game = None
         self.extra = None
+        self.collection = None
         self.feedback.reset()
 
     def toggle_effects(self):
@@ -400,7 +465,9 @@ class App:
         self.settings_panel.save()
         self.sound.apply_volume()
         self.effects.quiet_once=True
+        self.feedback.quiet_once=True
         if self.extra:self.extra.last_ai=now
+        if self.collection:self.collection.last_ai=now
 
     def toggle_help(self):
         self.drag.cancel()
@@ -415,16 +482,24 @@ class App:
         else:self.draw_board()
         self.effects.render(now)
         self.feedback.render(self.effects.scene, self.effects.now)
+        if self.saves.notice:
+            self.pg.draw.rect(self.canvas,self.color('panel'),(23,769,1030,28),border_radius=5)
+            self.text(self.saves.notice,30,771,small=True,max_width=1010)
 
     def draw_board(self):
-        self.canvas.fill((16, 78, 65))
+        self.appearance.background()
+        self.pg.draw.rect(self.canvas,self.color('panel'),(22,15,1038,55),border_radius=15)
         self.buttons, self.hits = [], []
-        self.text('JH  /  CARD COLLECTION', 35, 25, True)
+        self.text('JH  /  CARD COLLECTION', 35, 25, True,max_width=390)
         self.button('FX: On' if self.effects.enabled else 'FX: Off', 480, 25, self.toggle_effects, 105)
         self.button(self.sound.label, 865, 80, self.sound.toggle, 170)
         self.button('Settings', 680, 80, self.open_settings, 165)
         if not self.game:
             self.text('Choose a game', 70, 115, True)
+            if self.saves.failed_game:
+                self.button('Start new: '+self.saves.failed_game,600,25,lambda:self.start(self.saves.failed_game),435)
+            elif self.saves.last_game in self.saves.games:
+                self.button('Continue: '+self.saves.last_game,600,25,self.saves.resume,435)
             descriptions = {
                 'Eleven Out': 'Pairs to eleven / J-Q-K trios',
                 'Pyramid 13': 'Uncover cards and pair to thirteen',
@@ -437,15 +512,21 @@ class App:
                 'Spider (1 suit)': 'Beginner Spider / eight complete runs',
                 'Hearts': 'Passing / moon shots / three opponents',
                 'Spades': 'Partnership bids / nil / bags'}
-            for n, name in enumerate(RULES):
+            names=list(RULES);pages=(len(names)+11)//12
+            self.menu_page%=pages
+            for n, name in enumerate(names[self.menu_page*12:self.menu_page*12+12]):
                 x, y = 55+(n%2)*525, 170+(n//2)*86
-                self.button(name, x, y, lambda name=name: self.start(name), 465)
-                self.text(descriptions[name], x+8, y+46, small=True)
-            self.text('Eleven games | Your card artwork | Offline play | Mouse controls', 70, 730)
+                self.button(name, x, y, lambda name=name: self.choose_game(name), 465)
+                self.pg.draw.line(self.canvas,self.color('accent'),(x+8,y+10),(x+8,y+30),3)
+                self.text(('Resume saved game / ' if name in self.saves.games else '')+descriptions.get(name,DESCRIPTIONS.get(name,'')), x+8, y+46, small=True,max_width=455)
+            self.button('< Previous',55,680,lambda:setattr(self,'menu_page',(self.menu_page-1)%pages),180)
+            self.text(f'Page {self.menu_page+1}/{pages} / {len(names)} games',400,690)
+            self.button('Next >',835,680,lambda:setattr(self,'menu_page',(self.menu_page+1)%pages),180)
+            self.text('Autosave: each game | Select a saved game to resume | F11 fullscreen | S settings',70,748,small=True)
             return
         self.text(self.game, 35, 85, True)
         self.button('Menu', 600, 25, self.open_menu, 110)
-        self.button('New match' if self.game in ('Hearts','Spades') else 'New deal', 725, 25, lambda: self.start(self.game))
+        self.button('New match' if self.game in ('Hearts','Spades') or self.collection else 'New deal', 725, 25, lambda: self.start(self.game))
         self.button('Rules', 885, 25, self.toggle_help)
         if self.help:
             y = 160
@@ -456,83 +537,101 @@ class App:
                 y += 12
             self.text('Click Rules to return. Esc: menu. N: new deal/match. Drag to move. Right-click: cancel. FX toggles effects.', 40, 740, small=True)
             return
+        if self.collection:
+            self.collection.draw()
+            return
         if self.extra:
             self.extra.draw()
             return
         if self.game == 'Pyramid 13':
+            d=self.layout.pyramid()
             for row in range(7):
                 for col in range(row+1):
-                    i = row*(row+1)//2+col
-                    c = self.board[i]
-                    if c:
-                        self.card(c, 385-row*47+col*94, 155+row*63, i,
-                                  selected=i in self.selected)
-            self.text(f'Stock: {len(self.deck)}', 840, 160)
-            if self.waste: self.card(self.waste[-1], 850, 210, 28, selected=28 in self.selected)
-            self.button('Draw stock', 820, 365, self.draw_stock)
-            self.button('Remove', 820, 425, self.pyramid_remove)
-            self.button('Undo', 820, 485, self.extra_undo)
-            self.text('One pass / no redeal', 790, 560)
+                    i=row*(row+1)//2+col;c=self.board[i]
+                    if c:self.card(c,427-row*d['step']/2-d['w']/2+col*d['step'],155+row*d['row_step'],i,
+                                   selected=i in self.selected,width=d['w'],height=d['h'])
+            self.text(f'Stock: {len(self.deck)}',840,160)
+            if self.waste:self.card(self.waste[-1],850,210,28,selected=28 in self.selected,width=d['w'],height=d['h'])
+            self.button('Draw stock',820,365,self.draw_stock)
+            self.button('Remove',820,425,self.pyramid_remove)
+            self.button('Undo',820,485,self.extra_undo)
+            self.text('One pass / no redeal',790,560)
         elif self.game == 'Poker Squares':
-            lines = self.poker_lines()
-            self.text('Score: '+str(sum(poker_score(line)[1] for line in lines)), 790, 165)
-            for i, c in enumerate(self.board):
-                x, y = 110+(i%5)*110, 150+(i//5)*109
-                if c: self.card(c, x, y, height=95)
+            lines=self.poker_lines();d=self.layout.poker();view=self.layout.view
+            self.text('Score: '+str(sum(poker_score(line)[1] for line in lines)),810,165)
+            previous_clip=self.canvas.get_clip();self.canvas.set_clip(view)
+            for i,c in enumerate(self.board):
+                rect=self.layout.poker_rect(i)
+                if c:self.card(c,rect.x,rect.y,width=rect.w,height=rect.h,clip=view)
                 else:
-                    rect = self.pg.Rect(x, y, 84, 95)
-                    self.pg.draw.rect(self.canvas, (95, 155, 132), rect, 2, border_radius=6)
-                    self.hits.append((rect, i))
-            for r in range(5):
-                name, points = poker_score(lines[r])
-                self.text(f'{points}', 680, 190+r*109)
-            for c in range(5): self.text(str(poker_score(lines[5+c])[1]), 140+c*110, 695)
+                    self.pg.draw.rect(self.canvas,self.color('slot'),rect,2,border_radius=6)
+                    hit=rect.clip(view)
+                    if hit.width and hit.height:self.hits.append((hit,i))
+            for row in range(5):
+                self.text(str(poker_score(lines[row])[1]),d['left']+4*d['step']+d['w']+16,
+                          150+row*d['row_step']-self.layout.offset+d['h']/3,max_width=42)
+            self.canvas.set_clip(previous_clip)
+            self.layout.draw_scrollbar()
+            for col in range(5):self.text(str(poker_score(lines[5+col])[1]),d['left']+col*d['step']+d['w']/3,695)
             if self.current:
-                self.text('Next card', 810, 225)
-                self.card(self.current, 825, 270, ('poker_next',))
-            self.button('Undo', 800, 450, self.extra_undo)
-            self.text('Rows + columns', 785, 520)
+                w,h=self.layout.size()
+                self.text('Next card',810,225)
+                self.card(self.current,825,270,('poker_next',),width=w,height=h)
+            self.button('Undo',800,470,self.extra_undo)
+            self.text('Rows + columns',810,530)
         elif self.game == 'Eleven Out':
-            self.text(f'Removed: {self.score}/52     Stock: {len(self.deck)}', 340, 95)
-            for i, c in enumerate(self.board):
-                if c: self.card(c, 310+(i%3)*145, 160+(i//3)*158, i, selected=i in self.selected)
-            self.button('Remove', 820, 200, self.remove)
-            self.button('Hint', 820, 260, self.hint)
-            self.button('Undo', 820, 320, self.undo)
-            self.button('Clear selection', 795, 380, lambda: self.selected.clear(), 200)
+            self.text(f'Removed: {self.score}/52     Stock: {len(self.deck)}',340,95)
+            d=self.layout.eleven()
+            for i,c in enumerate(self.board):
+                if c:self.card(c,d['left']+(i%3)*d['step'],160+(i//3)*d['row_step'],i,
+                               selected=i in self.selected,width=d['w'],height=d['h'])
+            self.button('Remove',820,200,self.remove)
+            self.button('Hint',820,260,self.hint)
+            self.button('Undo',820,320,self.undo)
+            self.button('Clear selection',795,380,lambda:self.selected.clear(),200)
         elif self.game == 'Memory':
-            self.text(f'Pairs: {len(self.matched)//2}/12      Attempts: {self.attempts}', 340, 95)
-            for i, c in enumerate(self.board):
-                self.card(c, 160+(i%6)*130, 160+(i//6)*137, i,
-                          hidden=i not in self.matched and i not in self.revealed,
-                          selected=i in self.matched)
+            self.text(f'Pairs: {len(self.matched)//2}/12      Attempts: {self.attempts}',340,95)
+            d=self.layout.memory()
+            for i,c in enumerate(self.board):
+                self.card(c,d['left']+(i%d['n'])*d['step'],160+(i//d['n'])*d['row_step'],i,
+                          hidden=i not in self.matched and i not in self.revealed,selected=i in self.matched,
+                          width=d['w'],height=d['h'])
         elif self.game == 'Blackjack':
-            self.text('Dealer: '+(str(blackjack_total(self.dealer)) if self.done else '?'), 50, 145)
-            for i, c in enumerate(self.dealer): self.card(c, 50+i*89, 185, hidden=i==1 and not self.done)
-            self.text(f'You: {blackjack_total(self.player)}', 50, 370)
-            for i, c in enumerate(self.player): self.card(c, 50+i*89, 410)
+            w,h=self.layout.size();player_label=max(370,185+h+30);player_y=player_label+40
+            self.text('Dealer: '+(str(blackjack_total(self.dealer)) if self.done else '?'),50,145)
+            for i,c in enumerate(self.dealer):
+                step=min(w+5*self.layout.side,(1000-w)/max(1,len(self.dealer)-1))
+                self.card(c,50+i*step,185,hidden=i==1 and not self.done,width=w,height=h)
+            self.text(f'You: {blackjack_total(self.player)}',50,player_label)
+            for i,c in enumerate(self.player):
+                step=min(w+5*self.layout.side,(1000-w)/max(1,len(self.player)-1))
+                self.card(c,50+i*step,player_y,width=w,height=h)
             if not self.done:
-                self.button('Hit', 80, 585, self.hit)
-                self.button('Stand', 250, 585, self.stand)
+                button_y=max(585,player_y+h+45)
+                self.button('Hit',80,button_y,self.hit)
+                self.button('Stand',250,button_y,self.stand)
         else:
-            self.text(f'Correct: {self.score}    Streak: {self.streak}    Best: {self.best}    Left: {len(self.deck)}', 70, 160)
+            self.text(f'Correct: {self.score}    Streak: {self.streak}    Best: {self.best}    Left: {len(self.deck)}',70,160)
+            w,h=self.layout.size();step=w+116*self.layout.side
+            left=472-step/2-w/2;right=left+step
             if self.previous:
-                self.text('Previous', 330, 230)
-                self.card(self.previous, 330, 275)
-            self.text('Current', 530, 230)
-            self.card(self.current, 530, 275)
+                self.text('Previous',left,230);self.card(self.previous,left,275,width=w,height=h)
+            self.text('Current',right,230);self.card(self.current,right,275,width=w,height=h)
             if not self.done:
-                self.button('Higher', 330, 465, lambda: self.guess(True))
-                self.button('Lower', 510, 465, lambda: self.guess(False))
+                self.button('Higher',330,465,lambda:self.guess(True))
+                self.button('Lower',510,465,lambda:self.guess(False))
         self.text(self.message, 35, 735)
 
     def run(self):
         while self.running:
+            self.window.tick()
+            if self.collection and not self.help and not self.settings_open and not self.effects.busy and not self.drag.engaged:self.collection.tick()
             if self.extra and self.game in EXTRA_RULES and not self.help and not self.settings_open:
                 if not self.effects.busy and not self.drag.engaged:
                     self.extra.tick()
             if not self.settings_open and self.game == 'Memory' and len(self.revealed) == 2 and self.pg.time.get_ticks() >= self.hide_at:
                 self.revealed = []
+            self.saves.checkpoint()
             self.draw()
             size = self.screen.get_size()
             scale = min(size[0]/1100, size[1]/800)
@@ -544,6 +643,7 @@ class App:
             for event in self.pg.event.get():
                 self.handle_event(event)
             self.clock.tick(60)
+        self.saves.checkpoint(force=True)
         self.pg.quit()
 
     def canvas_pos(self, pos):
@@ -553,12 +653,27 @@ class App:
         return ((pos[0]-ox)/scale,(pos[1]-oy)/scale)
 
     def handle_event(self,event):
+        try:self._handle_event(event)
+        finally:
+            if event.type in (self.pg.KEYDOWN,self.pg.MOUSEBUTTONDOWN,self.pg.MOUSEBUTTONUP,self.pg.QUIT,getattr(self.pg,'WINDOWFOCUSLOST',-1)):
+                self.saves.checkpoint(force=True)
+
+    def _handle_event(self,event):
         pg=self.pg
+        if self.window.handle(event):return
+        if event.type==getattr(pg,'DROPFILE',-1):
+            if not self.settings_open:self.open_settings()
+            self.settings_panel.tab='appearance'
+            self.settings_panel.appearance_menu.load_file(event.file)
+            self.draw();return
         if self.settings_open and event.type!=pg.QUIT:
             self.settings_panel.handle(event)
             self.draw()
             return
+        if not self.settings_open and self.game and not self.help and self.layout.handle_scroll(event):
+            self.draw();return
         if event.type==pg.QUIT:
+            self.window.save()
             if self.settings_open:self.settings_panel.save()
             self.running=False
         elif event.type==pg.KEYDOWN:
@@ -572,6 +687,7 @@ class App:
         elif event.type==pg.MOUSEBUTTONDOWN and event.button==3:
             self.drag.cancel()
             if self.extra: self.extra.clear()
+            if self.collection:self.collection.clear()
         elif event.type==pg.MOUSEBUTTONDOWN and event.button==1:
             pos=self.canvas_pos(event.pos)
             # Menus, rules and the effects switch are always reachable.
@@ -589,12 +705,3 @@ class App:
             self.drag.up(self.canvas_pos(event.pos))
             self.draw()
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--assets', help='Folder containing the card PNG files')
-    args = parser.parse_args()
-    try:
-        App(args.assets).run()
-    except ModuleNotFoundError as error:
-        if error.name != 'pygame': raise
-        raise SystemExit('Install pygame first: python -m pip install pygame')

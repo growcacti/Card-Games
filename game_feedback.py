@@ -104,6 +104,7 @@ class GameFeedback:
 
     def reset(self):
         self.previous={}
+        self.quiet_once=False
         self.celebrated=False
         self.started=None
         self.title=''
@@ -114,6 +115,7 @@ class GameFeedback:
     def victory(self):
         a=self.a
         if not a.game: return None
+        if getattr(a,'collection',None):return 'You won!' if a.collection.model.human_won else None
         if a.extra:
             m=a.extra.model
             if not a.extra.is_trick: return 'You won!' if m.won else None
@@ -152,6 +154,9 @@ class GameFeedback:
             if self.started is not None: self.started+=now-self.paused
             self.paused=None
         current={s['token']:s for s in scene}
+        if self.quiet_once:
+            self.previous=current
+            self.quiet_once=False
         # Purely visual hover, selection and dragging do not change the scene signature.
         incoming=[s for token,s in current.items() if token not in self.previous]
         moved=any(token in self.previous and
@@ -191,10 +196,10 @@ class GameFeedback:
         rect=a.pg.Rect(245,315+int(bounce),610,115)
         shadow=rect.move(5,7)
         a.pg.draw.rect(a.canvas,(9,35,34),shadow,border_radius=18)
-        a.pg.draw.rect(a.canvas,(30,66,68),rect,border_radius=18)
-        a.pg.draw.rect(a.canvas,(255,210,84),rect,3,border_radius=18)
-        text=a.big.render(self.title,True,(255,225,139))
+        a.pg.draw.rect(a.canvas,a.color('panel'),rect,border_radius=18)
+        a.pg.draw.rect(a.canvas,a.color('accent'),rect,3,border_radius=18)
+        text=a.big.render(self.title,True,a.color('foreground'))
         a.canvas.blit(text,text.get_rect(center=(rect.centerx,rect.centery-12)))
-        subtitle=a.small.render('Congratulations!   New deal / New match starts again.',True,(230,240,230))
+        subtitle=a.small.render('Congratulations!   New deal / New match starts again.',True,a.color('muted'))
         a.canvas.blit(subtitle,subtitle.get_rect(center=(rect.centerx,rect.centery+27)))
         a.canvas.set_clip(previous_clip)

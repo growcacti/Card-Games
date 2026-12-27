@@ -1,4 +1,4 @@
-# JH Card Collection — 11 games
+# JH Card Collection — 28 games
 
 A fully offline Python/Pygame collection using your original card artwork,
 with drag-and-drop, card sounds and win celebrations.
@@ -21,6 +21,31 @@ it with the previous version. Extract the entire ZIP before starting.
 | Memory | 12 pairs with attempt counter |
 | Higher or Lower | Guess the next card rank and build a streak |
 
+The collection now includes **17 additional games**, with computer opponents:
+Bridge, Rummy, Gin Rummy, Euchre, Cribbage, Oh Hell, Piquet, Scat (31), Whist,
+President, Big Two, Durak, Ninety-Nine, Crazy Eights, Mau Mau, Go Fish and Old Maid.
+Use **Previous / Next** on the game menu to browse all 28 games.
+
+See **GAMES_GUIDE.md** for their complete controls, deck subsets, scoring,
+explicit house variants and the list of deferred special-deck games. The same
+instructions are available under each game's **Rules** button.
+
+## Fullscreen and remembered window placement
+
+Press **F11** at any time, including in Settings, to switch between fullscreen
+and a resizable window. Or use **Settings → Window → Enter fullscreen / Use window**.
+Your normal window width, height and position save automatically after moving
+or resizing, and again when you close the game. Fullscreen preference is saved
+too. Leaving fullscreen restores the normal window rectangle.
+
+On launch, window bounds are fitted to the current primary desktop so a change
+of screen resolution cannot leave the game inaccessible. **Reset window
+placement** centers a default-sized window and exits fullscreen. The operating
+system may override placement, notably on Wayland. Multi-monitor positions are
+fitted back onto the primary desktop on launch. Game progress is saved automatically as described below.
+Audio & Motion's Restore defaults keeps the current window preferences; use
+the Window screen to reset placement explicitly.
+
 ## Setup on MX Linux / other Linux
 
 Requires Python 3.10+ and Pygame 2. The program uses only Pygame and Python's
@@ -31,7 +56,7 @@ Open a terminal in the extracted `card_collection` folder. If Pygame is already
 installed for your Python, just run:
 
 ```bash
-python3 card_games.py
+python3 start_game.py
 ```
 
 If Pygame is missing, a virtual environment keeps installation separate from
@@ -40,7 +65,7 @@ your system Python:
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python card_games.py
+.venv/bin/python start_game.py
 ```
 
 If creating the virtual environment reports that venv/ensurepip is missing,
@@ -57,13 +82,60 @@ and allow it to run as a program. Or use:
 bash Start_Linux.sh
 ```
 
+## Segmentation-fault startup fix
+
+The startup window-position implementation now uses ordinary display events
+and SDL's documented window-position hint. It no longer creates temporary
+borrowed `pygame._sdl2` Window objects. A regression check reproduces the old
+crash under garbage collection and event polling, then checks the replacement
+through repeated startup, event polling and fullscreen/window restoration.
+Window size, position and fullscreen preferences are still remembered.
+
+The AVX2 warning printed by some Pygame builds concerns optional blitting
+optimizations. It does not by itself identify the cause of a segmentation
+fault, and recompiling for AVX2 is not needed for this application fix.
+
+For a native crash, Python's regular exception dialog cannot run. The launcher
+now enables Python's fault handler before importing game modules and records
+startup stages in `native_startup.log`, alongside the settings files. It keeps
+the previous run as `native_startup.previous.log`. On Linux this is normally
+`~/.config/jh_card_collection/`. Send the native log if a segmentation fault
+continues; `last_error.txt` remains the report for regular Python exceptions.
+No game saves or preferences are reset by this update.
+
+## If the game disappears or says Permission denied
+
+This update fixes the executable permissions on the Linux launchers. Extract
+**the complete updated ZIP into a new folder** and keep all Python files,
+`cards` and `sounds` together. Start with **start.sh** or **Start_Linux.sh**;
+opening `card_games.py` directly uses the same error-reporting launcher now.
+
+If your archive program or drive still removes execution permissions, open a
+terminal in the extracted `card_collection` folder and run:
+
+```bash
+bash start.sh
+```
+
+Bash reads the launcher without needing its executable bit. You can also use
+Properties → Permissions → Allow this file to run as a program in Thunar.
+
+If Python reports an error, the launcher shows an error window when a supported
+dialog system is available, and writes the details to
+`~/.config/jh_card_collection/last_error.txt` on Linux (or the XDG_CONFIG_HOME
+location). On Windows it uses `%APPDATA%\jh_card_collection\last_error.txt`.
+Copy the error details or send that file for diagnosis. If the configuration
+folder is not writable, it tries the system temporary folder instead. Your
+saved games and settings are not deleted by this error-reporting update.
+The launcher does not install packages automatically.
+
 ## Windows
 
 Install Python 3.10 or later from python.org. In the extracted folder:
 
 ```bat
 py -m pip install -r requirements.txt
-py card_games.py
+py start_game.py
 ```
 
 After installing Pygame, double-click **Start_Windows.bat**. If you use a local
@@ -77,10 +149,10 @@ packages automatically.
 
 - Click a game in the two-column menu.
 - **Rules** opens the instructions; click it again to return to your game.
-- **Settings** near the top right (or S) opens volume and animation-speed sliders.
+- **Settings** near the top right (or S) opens Audio & Motion, Appearance, Cards and Window screens.
 - **Menu** or Escape returns to the game list.
 - **New deal** restarts a solitaire/practice game. **New match** resets Hearts
-  or Spades scores. N does the same from the keyboard.
+  or Spades, or any of the new games. N does the same from the keyboard.
 - Resize the window to fit your display; the board scales without changing
   its proportions. Larger windows make the cards easier to see.
 - Drag cards while holding the left mouse button; release over a legal destination.
@@ -90,10 +162,46 @@ packages automatically.
 - **FX: On/Off** toggles animated dealing, snapping, flips, landing pulses and animated confetti.
   Dragging still works when effects are off; cards then land immediately.
 
-Starting a game from the menu begins a new deal/match. There is no saved
-progress, score history or match resume after leaving a game or closing the
-program. The Sound On/Off preference is saved separately. A Rules page pauses the computer players. Keep playing through
-**Next hand** to preserve a Hearts/Spades match's scores.
+Selecting a game from the menu resumes its saved progress if available; otherwise
+it starts a new deal/match. **New deal / New match** (or N) deliberately restarts
+that game. **Next hand** preserves match scores. A Rules page pauses computer
+players. Audio, appearance and window preferences remain separate from game saves.
+
+## Automatic saving and continuing a game
+
+All 28 games keep their own automatic checkpoint. Close the window normally,
+then reopen and click **Continue: game name** at the top of the main menu.
+You can also click any game labeled **Resume saved game**. The game remains
+paused on the menu until you choose to continue, so computer opponents do not
+play cards while you are away.
+
+Saved progress includes the exact cards and stock order, concealed cards,
+current turn, bids, trump, trick or meld state, match scores, lives and bags,
+card selections, table/scroll position and available undo history. Memory's
+remaining mismatch delay resumes from its saved duration. Card flights and
+confetti finish at the saved table state instead of replaying on launch.
+
+Checkpoints save after mouse/keyboard actions, on returning to the menu, and
+on exit. A change check every quarter second also captures computer turns and
+automatic Memory updates. Idle frames do not rewrite unchanged saves.
+Switching games keeps each game's separate progress. **New deal / New match**
+replaces only the current game's checkpoint; other saved games remain.
+
+On MX Linux the files are normally in
+`~/.config/jh_card_collection/saved_games.json` and
+`~/.config/jh_card_collection/saved_games.backup.json` (or under XDG_CONFIG_HOME).
+On Windows they are in `%APPDATA%\jh_card_collection`. These are separate from
+the extracted program folder, so extracting an updated ZIP preserves saves.
+Copy both files to the same configuration folder on another PC to transfer
+progress. Keep only one collection window running when using the same save files.
+
+Saves use versioned JSON, an atomic file replacement and a previous-checkpoint
+backup. An unreadable primary file falls back to the backup when possible.
+An invalid individual game stays on the menu and shows **Start new**; it does
+not silently replace your live game. If saving fails, an on-screen message
+explains the problem. Ensure the configuration folder is writable. An abrupt
+power loss can lose the latest action since the last completed checkpoint.
+Older collection versions cannot resume this newly introduced save format.
 
 ## Klondike
 
@@ -159,7 +267,7 @@ contain a card. **Undo** also reverses row deals and automatic run removals.
 Solitaire deals are shuffled randomly, not selected for guaranteed solvability.
 Hints suggest legal moves, not necessarily the best move. The program does not
 automatically declare a loss when blocked; use Undo, the stock when available,
-or New deal. Long columns compress to remain within the window.
+or New deal. Long columns keep their selected stack spacing and can be scrolled with the mouse wheel or scrollbar.
 
 ## Hearts
 
@@ -287,7 +395,7 @@ entire extracted folder to another PC and install Python/Pygame there.
 For a different image location:
 
 ```bash
-python3 card_games.py --assets "/path/to/cards"
+python3 start_game.py --assets "/path/to/cards"
 ```
 
 Keep filenames like `ace_of_spades.png` and `cardback1.png`. Missing/unreadable
@@ -296,13 +404,23 @@ are cached while the program is running. The supplied artwork is unchanged.
 
 ## Files and extending the program
 
+- `start_game.py`: guarded launcher, visible errors and persistent error report.
+- `test_startup.py`: direct entry, missing modules, errors and Linux launcher permissions.
+- `native_diagnostics.py`: startup stages and fatal-signal trace capture.
+- `test_native_window.py`: isolated-process native-window regression and crash-log verification.
 - `card_games.py`: entry point, Card/Deck/Hand, original six games, menu and art cache.
 - `solitaire.py`: UI-independent Klondike, FreeCell and Spider rules.
 - `trick_games.py`: Hearts and Spades rules, scoring and computer strategy.
 - `extra_games.py`: new-game rules screens, layouts, mouse controls and computer timing.
 - `card_effects.py`: card flights, flipping, shadows, target glow, snap/return animation and drag input.
 - `game_feedback.py`: optional sound playback, volume control and win celebrations.
-- `settings_menu.py`: saved preferences, sliders, live timing preview and defaults.
+- `game_saves.py`: versioned per-game JSON checkpoints, validation, backup and resume.
+- `test_game_saves.py`: all-game reopening, continued play, timers, undo and failed-write checks.
+- `settings_menu.py`: saved preferences, settings tabs, Audio & Motion sliders and defaults.
+- `card_layout.py`: card-size/spacing controls, shared geometry and vertical scrolling.
+- `test_card_layout.py`: extreme-size layout, scroll, hit-area and drag/drop regression checks.
+- `appearance.py`: themes, font loading, table rendering, color editor and Appearance controls.
+- `test_appearance.py`: visual preference, import, theme and large-font regression checks.
 - `test_settings.py`: slider input, saving, validation, pause and timing checks.
 - `sounds/deal.wav` / `sounds/move.wav`: bundled card effects; no downloads needed at runtime.
 - `test_feedback.py`: audio-control, missing-device and win-detection regression checks.
@@ -323,7 +441,8 @@ python3 -m unittest -v test_rules
 ```
 
 The rule checks do not need Pygame. Rendering was also checked separately
-with Pygame using all eleven screens, rules pages and trick-hand results.
+with Pygame using the original eleven screens, rules pages and trick-hand results.
+The 28-game update adds automated checks for all new screens and complete matches.
 
 Rule references for the implemented variants:
 - https://www.pagat.com/reverse/hearts.html
@@ -395,7 +514,7 @@ only to the current session.
 Run all rule, movement, sound-control and celebration checks with:
 
 ```bash
-python3 -m unittest -v test_rules test_motion test_feedback test_settings
+python3 -m unittest -v test_rules test_motion test_feedback test_settings test_appearance test_card_layout test_collection test_window test_game_saves test_startup test_native_window
 ```
 
 ## Settings menu — volume and card speeds
@@ -432,4 +551,119 @@ Done saves again. If saving fails, a message explains that the changes still
 work in the current session. Existing mute-only settings files are supported.
 
 The same user settings file described above stores all preferences. The ZIP
-does not overwrite your saved preferences. No game progress is stored there.
+does not overwrite your saved preferences. Game progress is stored separately in the saved-games files, not in settings.json.
+
+## Appearance customization
+
+Open **Settings → Appearance**. Choices apply immediately and save automatically.
+Changing the appearance keeps the same cards, deal and scores. Use **Audio &
+Motion** to return to volume/speed controls; **Done** returns to the game.
+
+### Themes and individual colors
+
+Five presets are included: Emerald, Midnight, Burgundy, Ocean and Ivory. Ivory
+is a light theme; the others use dark tables. Click a preset to replace the six
+palette colors, then customize any of them independently:
+
+- Table color: the base background and image tint color.
+- Text color: the interface foreground, including game labels and instructions.
+- Panels: the menu header, settings panels and result/celebration panels.
+- Buttons and Button text: independent button background and foreground colors.
+- Accent: selected-card outlines, highlights and decorative details.
+
+Click a color to open its editor. Drag the Red/Green/Blue sliders, or type six
+hexadecimal digits. Use Backspace to edit and Enter or Apply to accept. Cancel
+or Escape restores the color that was active when the editor opened. Card-face
+artwork retains its original colors so suits and ranks remain recognizable.
+Legal/illegal drop indicators remain green/red, supplemented by outlines and
+text feedback. Confetti retains its multicolor appearance.
+
+### Fonts and readability
+
+Click the font name for a paged list of installed system fonts. Previous/Next
+and the mouse wheel navigate it. Built-in uses Pygame's bundled font.
+**Load font...** accepts your own TTF or OTF file. Text size can be changed from
+18 to 32; headings and smaller labels scale relative to this setting. Long
+labels fit within their controls to keep buttons usable, so branding and some
+long strings may use a smaller size. Resizing the game window also scales the
+entire board for readability.
+
+A missing or unsupported custom font falls back to the built-in font. Fonts
+and images loaded by path must remain at that location. If copying the game
+to another PC, copy those custom files too and select them again if the paths
+change. They are not embedded in this ZIP or your settings file.
+
+### Table backgrounds and card appearance
+
+Click the table-style button to cycle between Felt, Gradient, Plain and Image.
+Felt adds a subtle texture; Gradient adds shading; Plain uses a solid color.
+**Load image...** accepts a local PNG/JPG/BMP or another format supported by your
+Pygame installation. Images fill the table while keeping their aspect ratio;
+excess edges are cropped. The **Image tint** slider blends the table color over
+the photo: more tint makes a busy or bright image easier to read. Tint affects
+Image mode only. A missing image falls back to the table color.
+
+If a native file picker is unavailable, drag a font or image file from your file
+manager onto the game window. The program opens Appearance and imports it.
+Native pickers require Python's optional Tkinter module; the rest of the
+program and file-drop import use Pygame only. Native dialogs were not exercised
+in the headless checks; font/image loading and file-drop handling were tested.
+
+The card-back control selects between the two supplied designs. The Shadows
+switch turns card shadows on or off. Card faces and game rules do not change. Use the Cards tab to adjust dimensions
+and spacing. The preview shows a sample button, text, actual table background,
+card backs and selected-card accent before returning to play.
+
+### Recovering a readable theme
+
+**Reset appearance** restores Emerald, the built-in font, size 26, Felt, the
+ornate card back and card shadows. It keeps your volume, mute, speed and FX
+settings. Its fixed-contrast styling stays readable even if you choose identical
+text/background colors. Restore defaults on Audio & Motion resets game presentation settings,
+including appearance and card layout, while retaining window preferences. Appearance preferences share the existing user settings
+file and remain in effect after restarting.
+
+The updated styling includes a textured table, inset table border, themed
+navigation panel, rounded button outlines, hover feedback and optional card
+shadows. All twenty-eight game screens use the same saved theme. No extra package is
+required for normal theme/color/font selection or table textures.
+
+## Card size and spacing
+
+Open **Settings → Cards**. These controls have a live preview and save on
+release, just like the other sliders:
+
+| Slider | Range | What it changes |
+| --- | --- | --- |
+| Card size | 75–150% | Requested card width and height |
+| Side spacing | 50–150% | Gaps between columns, grid cards and cards in a hand |
+| Stack spacing | 65–200% | Visible vertical distance between overlapping cards/rows |
+
+Defaults are 100% for each. Increase Card size to read ranks more easily.
+Increase Stack spacing to expose more of each card in solitaire. Side spacing
+can spread out a sparse board or reduce gaps when more space is needed. The
+actual result depends on the game's available space: Spider's ten columns,
+Pyramid's triangle and the trick-center cards cap enlargement to fit safely.
+Hearts/Spades fan a full hand to the window width, allowing some overlap at
+large sizes. Memory changes from six columns to eight at larger sizes so all
+24 cards remain visible. Layout fitting takes priority over a requested gap
+when both cannot fit on screen.
+
+Long Klondike, FreeCell and Spider columns now retain their stack spacing
+instead of being squeezed into tiny strips. Use the **mouse wheel** or drag
+or click the slim **right-hand scrollbar** to see lower cards. Shorter columns
+stop scrolling once their bottom card is visible. Empty columns remain drop
+targets. Moves into a long destination reveal its bottom cards automatically.
+You may also use the wheel while holding a card to reach a long stack.
+
+Poker Squares also gets a vertical scrollbar when an enlarged grid is taller
+than the available board area. The next card and sidebar stay in place, and
+all five grid rows remain reachable. Row scores scroll with the grid; column
+scores stay below it. Cards, empty spaces, hit areas and drop targets use the
+same updated geometry at every size.
+
+**Reset card layout** restores these three sliders without changing your colors,
+fonts, sounds or animation speeds. Appearance reset does not reset card sizing.
+Restore defaults on Audio & Motion resets audio, motion, appearance and card layout; window preferences are retained. Changing a layout
+never redeals or changes game scores. Maximize the window if you want the entire
+board and text to be larger on your display.
