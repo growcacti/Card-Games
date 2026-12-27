@@ -70,9 +70,9 @@ class CardEffects:
     def begin(self):
         self.scene=[]
 
-    def record(self, card, rect, image_key, index, selected, hidden):
+    def record(self, card, rect, image_key, index, selected, hidden, clip=None):
         self.scene.append(dict(token=card.uid, card=card, rect=tuple(rect),
-                               key=image_key, index=index, selected=selected, hidden=hidden))
+                               key=image_key, index=index, selected=selected, hidden=hidden, clip=tuple(clip) if clip is not None else None))
 
     def by_index(self, index):
         return next((s for s in reversed(self.scene) if s['index']==index),None)
@@ -86,6 +86,10 @@ class CardEffects:
             key=index[1]
             if key[0]=='foundation' or key[:2]==('source','waste'):
                 return spec['rect']
+        if getattr(a,'collection',None) and not self.initial and index is None:
+            m=a.collection.model;p=getattr(m,'last_actor',1)
+            x,y=((510,620),(70,360),(450,360),(800,360))[p]
+            return x,y,spec['rect'][2],spec['rect'][3]
         if a.extra and a.extra.is_trick:
             for p,c in a.extra.model.trick:
                 if c.uid==spec['token']:
@@ -101,7 +105,9 @@ class CardEffects:
         """Covered pile tops stay in the game and must not fly to a discard pile."""
         a=self.a
         cards=[]
-        if a.extra:
+        if getattr(a,"collection",None):
+            cards=a.collection.model.live_cards()
+        elif a.extra:
             m=a.extra.model
             if a.extra.is_trick:
                 cards=[c for hand in m.hands for c in hand]+[c for _,c in m.trick]
@@ -162,7 +168,7 @@ class CardEffects:
     def pulse(self, rect, good=True):
         if self.enabled: self.pulses.append((tuple(rect),self.a.pg.time.get_ticks(),good))
 
-    def draw_card(self,spec,rect,alpha=255,lift=False,glow=False):
+    def draw_card(self,spec,rect,alpha=255,lift=False,glow=False,respect_clip=True):
         a=self.a
         x,y,w,h=rect
         flip=self.flips.get(spec['token']) if not lift else None
@@ -174,18 +180,21 @@ class CardEffects:
             x+=w*(1-slim)/2
             w*=slim
         if w<1 or h<1: return
+        old_clip=a.canvas.get_clip()
+        if respect_clip and not lift and spec.get('clip') is not None:a.canvas.set_clip(spec['clip'])
         # Small diffuse shadow makes the picked-up stack visibly float over the felt.
         shadow=a.pg.Surface((int(w)+20,int(h)+20),a.pg.SRCALPHA)
         for margin,opacity in ((9,12),(6,19),(3,30)):
             a.pg.draw.rect(shadow,(0,0,0,int(opacity*alpha/255)),
                            (10-margin,10-margin,int(w)+2*margin,int(h)+2*margin),border_radius=8)
-        a.canvas.blit(shadow,(x+3,y+5 if lift else y+1))
+        if a.settings['card_shadows']:a.canvas.blit(shadow,(x+3,y+5 if lift else y+1))
         image=a.pg.transform.smoothscale(a.images[spec['key']],(max(1,int(w)),max(1,int(h))))
         if alpha!=255:
             image=image.copy();image.set_alpha(alpha)
         a.canvas.blit(image,(x,y))
         if spec['selected'] or glow:
-            a.pg.draw.rect(a.canvas,(255,211,85),a.pg.Rect(x,y,w,h).inflate(4,4),3,border_radius=5)
+            a.pg.draw.rect(a.canvas,a.color('accent'),a.pg.Rect(x,y,w,h).inflate(4,4),3,border_radius=5)
+        a.canvas.set_clip(old_clip)
 
     def render(self, now=None):
         a=self.a
@@ -222,6 +231,7 @@ class CardEffects:
                     if tuple(start)!=spec['rect']:
                         duration=max(35,int((230 if forced is not None else 300)/speed))
                         self.flights[token]=Flight(start,spec['rect'],now,duration,spec,delay=delay)
+                        self.flights[token].unclipped=forced is not None or (old is not None and old.get('clip')!=spec.get('clip'))
                 elif token in self.flights:
                     self.flights[token].spec=spec
             live=self.live_tokens()
@@ -245,11 +255,11 @@ class CardEffects:
                 self.draw_card(s,s['rect'])
         for token,f in self.flights.items():
             if token not in moving:
-                self.draw_card(current[token],f.rect(now))
+                self.draw_card(current[token],f.rect(now),respect_clip=not getattr(f,'unclipped',False))
                 if f.progress(now)>.96:
                     self.pulses.append((f.end,now,True))
         for f in self.departures:
-            self.draw_card(f.spec,f.rect(now),alpha=int(255*(1-f.progress(now))))
+            self.draw_card(f.spec,f.rect(now),alpha=int(255*(1-f.progress(now))),respect_clip=False)
         if self.drop_glow:
             rect,good=self.drop_glow
             color=(108,245,161) if good else (255,110,100)
@@ -290,6 +300,12 @@ class DragController:
 
     def source_for(self,index):
         a=self.a
+        if getattr(a,"collection",None) and isinstance(index,tuple) and index[0]=="collection":
+            v=a.collection;m=v.model
+            keys=v.selected if index[1] in v.selected else {index[1]}
+            cards=[c for c in m.hands[v.visible_hand()] if c.uid in keys]
+            if any(action.cards and set(action.cards)==keys for action in v.choices()):return ("collection",None,cards)
+            return None
         if a.extra and isinstance(index,tuple) and index[0]=='extra':
             key=index[1]
             m=a.extra.model
@@ -342,6 +358,7 @@ class DragController:
 
     def solitaire_targets(self):
         a=self.a
+        if hasattr(a.extra,'drop_zones'):return a.extra.drop_zones
         m=a.extra.model
         result=[]
         for rect,index in a.hits:
@@ -368,13 +385,13 @@ class DragController:
                 if inside:
                     dest,r=min(inside,key=lambda dr: abs(dr[1].centerx-point[0]))
                     return dest,r,a.extra.model.can_move(source,dest)
-        elif kind=='trick':
+        elif kind in ('trick','collection'):
             rect=a.pg.Rect(300,265,440,275)
             if rect.collidepoint(pos) or rect.collidepoint(center): return 'table',rect,True
         elif kind=='poker':
             for point in (pos,center):
                 for i in range(25):
-                    rect=a.pg.Rect(110+(i%5)*110,150+(i//5)*109,84,95)
+                    rect=a.layout.poker_rect(i).clip(a.layout.view)
                     if rect.collidepoint(point): return i,rect,a.board[i] is None
         elif kind in ('eleven','pyramid'):
             for rect,index in reversed(a.hits):
@@ -404,7 +421,11 @@ class DragController:
         accepted=False
         if target and target[2]:
             dest,rect,_=target
-            if kind=='solitaire': accepted=a.extra.model.move(source,dest)
+            if kind=='solitaire':
+                accepted=a.extra.model.move(source,dest)
+                if accepted:a.extra.reveal_destination(dest)
+            elif kind=='collection':
+                accepted=a.collection.drop(cards)
             elif kind=='trick':
                 accepted=a.extra.model.play(source)
                 a.extra.last_ai=a.pg.time.get_ticks()
@@ -418,7 +439,8 @@ class DragController:
         if not accepted:
             a.sound.play('move')
             message='Drop on a legal destination. Card returned to its original position.'
-            if a.extra: a.extra.model.message=message
+            if getattr(a,'collection',None):a.collection.model.message=message
+            elif a.extra: a.extra.model.message=message
             else: a.message=message
             for _,rect in a.effects.drag_rects(): a.effects.pulse(rect,False)
         a.effects.finish_drag()
